@@ -16,7 +16,6 @@
 extern struct PluginStartupInfo* GetPluginStartupInfo();
 extern lua_State* GetLuaState();
 
-struct PluginStartupInfo *PSInfo;
 LuafarAPI Api;
 int FileTimeResolution = 1;
 
@@ -330,8 +329,6 @@ static const luaL_Reg FileFindHandle_funcs[] = {
 
 int luaopen_lfsearch (lua_State *L)
 {
-  PSInfo = GetPluginStartupInfo();
-
   Api.StructSize = sizeof(Api);
   LF_GetLuafarAPI(&Api);
 

@@ -40,7 +40,6 @@ $ #LuaFAR Search (версия #{VER_STRING})#
  #Universal Charset Detector# : ucd.dll
  #Lrexlib#                    : rex_onig.dll, rex_pcre.dll, rex_pcre2.dll (опционально)
  #Oniguruma#                  : onig.dll (опционально)
- #PCRE#                       : pcre.dll (опционально)
  #PCRE2#                      : pcre2.dll (опционально)
 
 @EditorMenu
@@ -87,11 +86,10 @@ $ #Работа в редакторе#
  #Библиотека#
  Выбор библиотеки регулярных выражений, которая будет производить поиск.
  Одна библиотека (~Far regex~@:RegExp@) встроена в Far Manager и всегда доступна.
- Для подключения других библиотек (~Oniguruma~@Oniguruma@, ~PCRE~@PCRE@ и #PCRE2#)
+ Для подключения других библиотек (~Oniguruma~@Oniguruma@ и ~PCRE2~@PCRE@)
  в системе (на %PATH% или %FARHOME%) должны присутствовать следующие файлы:
 
    Oniguruma  : onig.dll
-        PCRE  : pcre.dll
         PCRE2 : pcre2.dll
 
  #[x] Целые слова#
@@ -308,8 +306,7 @@ $ #lfsearch.EditorAction#
        "sSearchPat"      : образец поиска
        "sReplacePat"     : образец замены
        "sRegexLib"       : библиотека регулярных выражений:
-                           "far" (по умолчанию), "oniguruma",
-                           "pcre" или "pcre2"
+                           "far" (по умолчанию), "oniguruma" или "pcre2"
        "sScope"          : область поиска: "global" (по умолчанию) или "block"
        "sOrigin"         : начало поиска: "cursor" (по умолчанию) или "scope"
        "bWrapAround"     : искать по кругу в области поиска;
@@ -374,8 +371,7 @@ $ #lfsearch.MReplaceEditorAction#
        "sSearchPat"      : образец поиска
        "sReplacePat"     : образец замены
        "sRegexLib"       : библиотека регулярных выражений:
-                           "far" (по умолчанию), "oniguruma",
-                           "pcre" или "pcre2"
+                           "far" (по умолчанию), "oniguruma" или "pcre2"
 
        "bCaseSens"       : регистрозависимый поиск
        "bRegExpr"        : режим регулярных выражений
@@ -412,8 +408,7 @@ $ #lfsearch.SearchFromPanel
        "sFileMask"       : маска файла
        "sSearchPat"      : образец поиска
        "sRegexLib"       : библиотека регулярных выражений:
-                           "far" (по умолчанию), "oniguruma",
-                           "pcre" или "pcre2"
+                           "far" (по умолчанию), "oniguruma" или "pcre2"
 
        "bRegExpr"        : режим регулярных выражений
        "bCaseSens"       : регистрозависимый поиск
@@ -450,8 +445,7 @@ $ #lfsearch.ReplaceFromPanel
        "sSearchPat"      : образец поиска
        "sReplacePat"     : образец замены
        "sRegexLib"       : библиотека регулярных выражений:
-                           "far" (по умолчанию), "oniguruma",
-                           "pcre" или "pcre2"
+                           "far" (по умолчанию), "oniguruma" или "pcre2"
 
        "bRepIsFunc"      : режим функции
        "bMakeBackupCopy" : сохранять копию

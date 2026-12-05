@@ -2,12 +2,13 @@
   Legend:   [+] added;   [-] deleted;   [*] changed;   [!] fixed;
 ------------------------------------------------------------------
 
-latest:
+2026-12-05, v4.2.0
   [!] Editor replace: fix preserving missing EOL of the starting line.
   [*] Use combined custommenu.lua with 'usevbuf' property depending on Far build.
   [*] Panel Grep and Replace:
       If the codepage isn't detected but the text is valid UTF-8, treat it as UTF-8.
   [*] Refactoring reader.c.
+  [-] Remove PCRE, retain PCRE2.
 
 2025-12-27, v4.1.0
   [+] Use OnGetItemText method to speed up Show All menu creation.

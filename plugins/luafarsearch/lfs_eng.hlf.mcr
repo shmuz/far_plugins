@@ -33,14 +33,13 @@ $ #LuaFAR Search (version #{VER_STRING})#
  #Details on regular expression libraries#
    ~Far regular expressions~@:RegExp@
    ~Oniguruma~@Oniguruma@
-   ~PCRE~@PCRE@
+   ~PCRE2~@PCRE@
    ~Syntax of Replace pattern~@SyntaxReplace@
 
 ^#LIBRARIES USED BY THE PLUGIN#
  #Universal Charset Detector# : ucd.dll
  #Lrexlib#                    : rex_onig.dll, rex_pcre.dll, rex_pcre2.dll (optional)
  #Oniguruma#                  : onig.dll (optional)
- #PCRE#                       : pcre.dll (optional)
  #PCRE2#                      : pcre2.dll (optional)
 
 @EditorMenu
@@ -86,11 +85,10 @@ otherwise as a literal string.
  #Regexp. Library#
  Select a regular expression library that will perform the search.
  One library (~Far regex~@:RegExp@) is embedded in Far Manager and is always available.
- The other libraries (~Oniguruma~@Oniguruma@, ~PCRE~@PCRE@ and #PCRE2#)
+ The other libraries (~Oniguruma~@Oniguruma@ and ~PCRE2~@PCRE@)
  need the following files to be present (either on %PATH% or on %FARHOME%):
 
    Oniguruma  : onig.dll
-        PCRE  : pcre.dll
         PCRE2 : pcre2.dll
 
  #[x] Whole words#
@@ -301,7 +299,7 @@ $ #lfsearch.EditorAction#
        "sSearchPat"      : search pattern
        "sReplacePat"     : replace pattern
        "sRegexLib"       : regular expression library, either of:
-                           "far" (default), "oniguruma", "pcre" or "pcre2"
+                           "far" (default), "oniguruma" or "pcre2"
        "sScope"          : search scope: "global" (default) or "block"
        "sOrigin"         : search origin: "cursor" (default) or "scope"
        "bWrapAround"     : wrap search around the scope;
@@ -366,7 +364,7 @@ $ #lfsearch.MReplaceEditorAction#
        "sSearchPat"      : search pattern
        "sReplacePat"     : replace pattern
        "sRegexLib"       : regular expression library, either of:
-                           "far" (default), "oniguruma", "pcre" or "pcre2"
+                           "far" (default), "oniguruma" or "pcre2"
 
        "bCaseSens"       : case sensitive search
        "bRegExpr"        : regular expression mode
@@ -401,7 +399,7 @@ $ #lfsearch.SearchFromPanel
        "sFileMask"       : file mask
        "sSearchPat"      : search pattern
        "sRegexLib"       : regular expression library, either of:
-                           "far" (default), "oniguruma", "pcre" or "pcre2"
+                           "far" (default), "oniguruma" or "pcre2"
 
        "bRegExpr"        : regular expression mode
        "bCaseSens"       : case sensitive search
@@ -438,7 +436,7 @@ $ #lfsearch.ReplaceFromPanel
        "sSearchPat"      : search pattern
        "sReplacePat"     : replace pattern
        "sRegexLib"       : regular expression library, either of:
-                           "far" (default), "oniguruma", "pcre" or "pcre2"
+                           "far" (default), "oniguruma" or "pcre2"
 
        "bRepIsFunc"      : function mode
        "bMakeBackupCopy" : make backup copy
@@ -1333,7 +1331,7 @@ $ #Syntax of Replace pattern#
        #$0# or #${0}# stand for the whole match.
        (N is a non-negative decimal number).
     *  #${name}# is used for specifying named groups
-       (supported only with Oniguruma and PCRE libraries).
+       (supported only with Oniguruma and PCRE2 libraries).
     *  Literal dollar signs (#$#) and backslashes (#\#) must be escaped
        with #\#
     *  Other punctuation marks may or may not be escaped with #\#
