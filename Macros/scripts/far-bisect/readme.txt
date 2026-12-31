@@ -1,36 +1,56 @@
 // coding:UTF-8
+far-bisect — binary search across Far Manager builds to pinpoint when a
+behavior changed or a regression was introduced.
+
+Requirements:
+  - Far Manager >= 3.0.5186 (mf.AddExitHandler)
+  - Plugins: LuaMacro, ArcLite
+  - Lua modules: far2.simpledialog, far2.settings
+  - Optional (for Internet mode): LuaJIT FFI, wget.exe, or LuaSec
+  - Optional (for LuaFAR plugins): versions.cfg and lua-binaries.7z
+
+Default hotkey: CtrlAltF1 (in Shell area).
+
+
 1. The main dialog
-===================
+==================
 
   ╔═══════ Bisect Far builds ════════╗
-  ║ (•) x86  ( ) x64                 ║ Installations to test: x86 (32 bit) or x64 (64 bit).
+  ║ [x] Automatic operation          ║ Do not prompt whether a build is "good" or "bad".
+                                       If Far.exe exits with code 99 (farbisect.AUTO_GOOD),
+                                       the build is treated as "good"; otherwise "bad".
 
-  ║ [x] Automatic operation          ║ The script will not ask the user whether the build was "good"
-                                       or "bad". If Far.exe returned 99 (farbisect.AUTO_GOOD) to OS
-                                       then the build was "good", otherwise "bad".
+  ║ Builds: (•) x86  ( ) x64         ║ Architecture to test: x86 (32-bit) or x64 (64-bit).
 
-  ║ Which builds to test:            ║ Select which Far builds should be tested. Several options
-  ║ ................................↓║ are available.
+  ║ Which builds to test:            ║ Lower bound for the builds to include in the search.
+  ║ ................................↓║ Several milestone options are available.
 
-  ║ Command line arguments:          ║ Command line for running Far.exe without Far.exe itself
-  ║ ................................↓║ (it is inserted by the script).
+  ║ Command line arguments:          ║ Command line arguments for Far.exe (Far.exe itself
+  ║ ................................↓║ is inserted by the script).
 
-  ║ Command line Macro code:         ║ Command line Macro code - neither "lua:" nor double quotes
-  ║ ................................↓║ around are needed (they are inserted by the script).
+  ║ Command line Macro code:         ║ Macro code passed on the command line. Neither the
+  ║ ................................↓║ "lua:" / "macro:post " prefix nor surrounding double
+                                       quotes are needed (the script adds and escapes them;
+                                       ignored for builds < 1515; uses "macro:post " for
+                                       builds 1515..3879 and "lua:" for builds >= 3880).
 
   ╟──────────────────────────────────╢
-  ║ Known good build .....           ║ Known good build (e.g. 3456). May be left empty (see Note 1).
-  ║ Known bad  build .....           ║ Known  bad build (e.g. 4567). May be left empty (see Note 1).
+  ║ Known good build .....           ║ Known good build (e.g. 3456). May be left empty (Note 1).
+  ║ Known bad  build .....           ║ Known  bad build (e.g. 4567). May be left empty (Note 1).
 
-  ║ Internet: (•) None ( ) FFI       ║ Use Internet for downloading Far builds.
-  ║           ( ) Wget ( ) Luasec    ║ Options: Don't use / Use FFI / Use wget.exe / Use LuaSec library
+  ║ Internet: (•) None ( ) FFI       ║ Download missing Far builds from GitHub Releases
+  ║           ( ) Wget ( ) Luasec    ║ (FarGroup/FarManager) using FFI, wget.exe, or LuaSec.
+                                       Remote builds are merged with local archives; local
+                                       archives always take priority and are not re-downloaded.
+                                       Note: GitHub's unauthenticated API is rate-limited to
+                                       60 requests/hour.
 
   ╟──── Install: ────────────────────╢
-  ║ [x] 1 Default.farconfig          ║ Copy file Default.farconfig to the tested %FARHOME% directory.
-  ║ [x] 2 Macros                     ║ Unpack Opt.MacroArchive to the tested %FARPROFILE%\Macros directory.
-  ║ [x] 3 Custom archive             ║ Unpack Opt.CustomArchive to the tested %FARHOME% directory.
+  ║ [x] 1 Default.farconfig          ║ Copy Default.farconfig to %FARHOME% (builds >= 2917).
+  ║ [x] 2 Macros                     ║ Unpack Opt.MacroArchive to %FARPROFILE%\Macros (>= 3300).
+  ║ [x] 3 Custom archive             ║ Unpack Opt.CustomArchive to %FARHOME%.
 
-  ║ [x] 4 Text C0                    ║ Install this plugin (if it's available for a given Far build).
+  ║ [x] 4 Text C0                    ║ Install this plugin (if available for the tested build).
   ║ [x] 5 LF for Editor              ║ Ditto.
   ║ [x] 6 LF Search                  ║ Ditto.
   ║ [x] 7 LF History                 ║ Ditto.
@@ -39,17 +59,28 @@
   ║        { OK } [ Cancel ]         ║
   ╚══════════════════════════════════╝
 
-This dialog sets parameters for the subsequent operation.
-Other parameters (that change rarely) are kept in the file far-bisect.cfg.
+This dialog sets parameters for the search and remembers them between runs.
+Rarely changed paths and options are kept in far-bisect.cfg (see Section 3).
 
-Note 1: To specify Far1.75 build number start it with 0, e.g. 02634 means Far 1.75.2634.
-        Otherwise Far2/Far3 build number is assumed.
+Interactive workflow:
+  In non-automatic mode, after each tested Far instance exits, a prompt asks
+  to mark the build as Good, Bad, Ignore (skip this build), Repeat (run the
+  same build again), or Cancel. When the search finishes, the result dialog
+  shows the adjacent boundary builds and offers a Copy button. On exit (even
+  if canceled), the script offers to remove all unpacked temporary builds.
+
+Note 1 (dialog fields only):
+  To specify a Far 1.75 build number in the dialog, prefix it with 0, e.g.
+  02634 means Far 1.75.2634. Otherwise a Far 2 / Far 3 build is assumed.
+
 
 2. Non-dialog mode
-===================
+==================
 local farbisect = require "farbisect"
-farbisect.Main(<params>)
-  params: table; all fields are optional; default for booleans is false;
+farbisect.Main(<params>) -- starts asynchronously via mf.postmacro
+
+  params: table; all fields are optional; defaults are false for booleans
+          and "none" for web.
   {
     x64       -- boolean
     automatic -- boolean
@@ -59,19 +90,59 @@ farbisect.Main(<params>)
     lfh       -- boolean
     highlight -- boolean
 
-    minbuild  -- number (note 2). Meaning: do not test builds less than that.
-    maxbuild  -- number (note 2). Meaning: do not test builds greater than that.
-    goodbuild -- number (note 2). Meaning: this build is known as "good".
-    badbuild  -- number (note 2). Meaning: this build is known as "bad".
+    minbuild  -- number (Note 2). Do not test builds less than this.
+    maxbuild  -- number (Note 2). Do not test builds greater than this.
+    goodbuild -- number (Note 2). Build known to be "good".
+    badbuild  -- number (Note 2). Build known to be "bad".
 
     cmdline   -- string
-    macrocode -- string (the script encloses this string in double quotes)
-    farconfig -- string/boolean - filename (use true for a default filename)
-    macros    -- string/boolean - filename (use true for a default filename)
-    custom    -- string - filename
+    macrocode -- string (prefixed, quoted, and escaped automatically)
+    web       -- string: "none" | "ffi" | "wget" | "luasec"
+
+    farconfig -- string/boolean: file path, or true for Default.farconfig
+    macros    -- string/boolean: file path, or true for Opt.MacroArchive
+    custom    -- string/boolean: file path, or true for Opt.CustomArchive
   }
 
-Note 2:
-  Far2.0 and Far3.0 builds should be specified as is, e.g. Far3.0.5000 should be specified as 5000.
-  Far1.75 builds should be specified as <build>-3000, e.g Far1.75.2634 should be specified as (2634-3000).
-  This number (3000) is referenced as farbisect.FAR1_OFFSET.
+  Relative paths for farconfig, macros, and custom are resolved relative to
+  the directory containing far-bisect.lua.
+
+Note 2 (non-dialog mode):
+  Far 2.0 and Far 3.0 builds are specified as-is, e.g. 5000 for Far 3.0.5000.
+  Far 1.75 builds are specified as <build> - 3000, e.g. 2634 - 3000 for
+  Far 1.75.2634. The offset 3000 is exported as farbisect.FAR1_OFFSET.
+
+Example:
+  local farbisect = require "farbisect"
+  farbisect.Main {
+    x64 = true,
+    automatic = true,
+    goodbuild = 5500,
+    badbuild = 6000,
+    web = "ffi",
+    macrocode = [[os.exit(<test_passed> and 99 or 0)]],
+  }
+
+
+3. Configuration file (far-bisect.cfg)
+======================================
+far-bisect.cfg is a Lua script located in the same directory as far-bisect.lua.
+
+Required fields:
+  FarArchives       -- table { x86 = { dir1, ... }, x64 = { dir1, ... } }
+                       Directories scanned recursively for local Far .7z
+                       archives (archives containing "pdb" are skipped).
+  PlugArchives      -- path passed to versions.cfg for LuaFAR plugins.
+  MacroArchive      -- default archive unpacked to Profile\Macros (relative
+                       to the script directory).
+  CustomArchive     -- default archive unpacked to %FARHOME% (relative to
+                       the script directory).
+  InstallDir        -- directory for temporary Far installations (supports
+                       %ENVVAR% expansion).
+  Wget              -- path to wget.exe (used when web = "wget").
+
+Optional fields:
+  GitHubReleasesUrl -- override the GitHub Releases API URL (default:
+                       "https://api.github.com/repos/FarGroup/FarManager/releases").
+  GitHubMaxPages    -- maximum number of API pages (100 releases per page)
+                       to fetch (default: 10).
