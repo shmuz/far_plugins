@@ -38,8 +38,6 @@ do
     assert(Opt.CustomArchive)
     assert(Opt.InstallDir)
     assert(Opt.Wget)
-    assert(Opt.FarNightlyDir)
-    assert(Opt.FarNightlyPage)
     Opt.InstallDir = Opt.InstallDir:gsub("%%(.-)%%", win.GetEnv)
   else
     far.Message(fOptMsg, Title, nil, "w"); return;
@@ -48,6 +46,8 @@ end
 -------- /Settings -------------------------------------------------------------
 
 local ARCLITE = "65642111-AA69-4B84-B4B8-9249579EC4FA"
+local GITHUB_RELEASES_URL = "https://api.github.com/repos/FarGroup/FarManager/releases"
+local GITHUB_MAX_PAGES = 10
 local FAR1_OFFSET = 3000 -- do not change - it is used in API
 local AUTO_GOOD = 99     -- do not change - it is used in API
 local Versions -- cache of "versions.cfg" - it's a big file; load only when it's really needed
@@ -373,12 +373,14 @@ local function CreateState(data)
 end
 
 local ffi_urlmon, ffi_wininet
-function State:Download(url, dir)
+function State:Download(url, dir, fname)
   local ret = false
   local d = dir:gsub("[/\\]+$", "")
   if d ~= "" and not d:find("^%a:$") and not win.GetFileAttr(d) then
     win.CreateDir(d)
   end
+  local file = fname or url:match("[^/]+$")
+  if not dir:find("[/\\]$") then dir = dir.."\\" end
   if self.web == "ffi" then
     far.Message(url, "Downloading...", "")
     local ffi = require "ffi"
@@ -391,24 +393,19 @@ function State:Download(url, dir)
       ffi_urlmon = assert( ffi.load("Urlmon.dll") )
       ffi_wininet = assert( ffi.load("Wininet.dll") )
     end
-    local file = url:match("[^/]+$")
-    if not dir:find("[/\\]$") then dir = dir.."\\" end
     local wurl = win.Utf8ToUtf16(url) .. "\0\0"
     local wfile = win.Utf8ToUtf16(dir..file) .. "\0\0"
     ffi_wininet.DeleteUrlCacheEntryW(ffi.cast("const wchar_t*", wurl))
     ret = 0==ffi_urlmon.URLDownloadToFileW(nil, ffi.cast("const wchar_t*", wurl), ffi.cast("const wchar_t*", wfile), 0, nil)
   elseif self.web == "wget" then
     far.Message(url, "Downloading...", "")
-    local wdir = dir:gsub("(\\+)$", "%1%1")
-    ret = 0==win.system(([[""%s" "%s" -P "%s"" 2>nul]]):format(Opt.Wget, url, wdir))
+    ret = 0==win.system(([[""%s" "%s" -O "%s"" 2>nul]]):format(Opt.Wget, url, dir..file))
   elseif self.web == "luasec" then
     far.Message(url, "Downloading...", "")
     local https = require("ssl.https")
     local body, code = https.request(url)
     if body and code==200 then
-      local fname = url:match("[^/]+$")
-      if not dir:find("[/\\]$") then dir = dir.."\\" end
-      local fp = io.open(dir..fname, "wb")
+      local fp = io.open(dir..file, "wb")
       if fp then
         fp:write(body); fp:close(); ret = true
       end
@@ -585,26 +582,58 @@ function State:Make_Local_Build_List(arch)
 end
 
 function State:Make_Web_Build_List(arch)
-  local fname = Opt.InstallDir.."\\"..Opt.FarNightlyPage:match("[^/]+$")
-  win.DeleteFile(fname) -- prevent wget from creating files with suffixes
-  if not self:Download(Opt.FarNightlyPage, Opt.InstallDir) then return end
+  local releases_url = Opt.GitHubReleasesUrl or GITHUB_RELEASES_URL
+  local max_pages = Opt.GitHubMaxPages or GITHUB_MAX_PAGES
+  local stop_build = self.minbuild
+  if self.goodbuild and self.badbuild then
+    local range_min = min(self.goodbuild, self.badbuild)
+    stop_build = stop_build and max(stop_build, range_min) or range_min
+  end
 
-  local fp = io.open(fname)
-  if not fp then return end
-  local page = fp:read("*all")
-  fp:close()
+  local json_name = "far-bisect-releases.json"
+  local fname = Opt.InstallDir:gsub("[/\\]+$", "").."\\"..json_name
+  local map = {}
+  local failed_first
 
-  local dates, map = {}, {}
-  local patt = (arch=="x86") and
-    "(Far30b(%d+)%.x86%.(%d+)%.7z)" or
-    "(Far30b(%d+)%.x64%.(%d+)%.7z)"
-  patt = patt.."</a>"
-  for name, build, date in page:gmatch(patt) do
-    build = tonumber(build)
-    if not dates[build] or dates[build] > date then
-      map[build] = name
-      dates[build] = date
+  for page = 1, max_pages do
+    win.DeleteFile(fname)
+    local url = ("%s?per_page=100&page=%d"):format(releases_url, page)
+    if not self:Download(url, Opt.InstallDir, json_name) then
+      win.DeleteFile(fname)
+      if page == 1 then
+        failed_first = true
+        far.Message("Failed to fetch releases list from GitHub\n(network error or API rate limit).", Title, nil, "w")
+      end
+      break
     end
+
+    local fp = io.open(fname)
+    if not fp then break end
+    local text = fp:read("*all")
+    fp:close()
+    win.DeleteFile(fname)
+
+    if not text:find('"tag_name"') then break end
+
+    local page_min_build
+    for dl_url in text:gmatch('"browser_download_url"%s*:%s*"([^"]+)"') do
+      local asset_name = dl_url:match("[^/]+$")
+      local build = asset_name and get_far_build_num(asset_name, arch)
+      if build then
+        page_min_build = page_min_build and min(page_min_build, build) or build
+        if not map[build] then -- GitHub returns releases newest-first
+          map[build] = dl_url
+        end
+      end
+    end
+
+    if stop_build and page_min_build and page_min_build < stop_build then
+      break
+    end
+  end
+
+  if not failed_first and next(map) == nil then
+    far.Message("No matching Far builds were found in GitHub releases.", Title, nil, "w")
   end
   return map
 end
@@ -613,12 +642,12 @@ function State:MakeBuildList(arch)
   local buildlist = self:Make_Local_Build_List(arch)
   if self.web ~= "none" then
     local map = self:Make_Web_Build_List(arch) or {}
-    for build,name in pairs(map) do
+    for build,url in pairs(map) do
       if not self.mArchiveMap[build]
          and (not self.minbuild or build >= self.minbuild)
          and (not self.maxbuild or build <= self.maxbuild)
       then
-        self.mArchiveMap[build] = Opt.FarNightlyDir .. name
+        self.mArchiveMap[build] = url
         table.insert(buildlist, build)
       end
     end
