@@ -195,10 +195,10 @@ local function RecursiveSearch (sInitDir, UserFunc, Flags, FileFilter,
   local function Recurse (InitDir)
     local bSearchInThisDir = fDirMask(InitDir)
 
-    local findspec = InitDir:find([[^\\]])
-        and InitDir..[[\*]] -- do not prepend \\?\ for a network drive (it will not work)
-        or  [[\\?\]]..InitDir..[[\*]]
-    local SlashInitDir = InitDir:find("\\$") and InitDir or InitDir.."\\"
+    local SlashInitDir = string.sub(InitDir, -1) == "\\" and InitDir or InitDir .. "\\"
+    local findspec = string.sub(SlashInitDir, 1, 2) == [[\\]]
+        and SlashInitDir .. "*" -- do not prepend \\?\ for a network drive (it will not work)
+        or  [[\\?\]] .. SlashInitDir .. "*"
 
     for fdata, hndl in FileIterator(findspec) do
       if fdata.FileName ~= "." and fdata.FileName ~= ".." then
@@ -209,10 +209,12 @@ local function RecursiveSearch (sInitDir, UserFunc, Flags, FileFilter,
             hndl:FindClose(); return true
           end
           if bRecurse and fdata.FileAttributes:find("d") and not fDirExMask(fullname) then
-            local realDir = far.GetReparsePointInfo(fullname) or fullname
-            if not tRecurseGuard[realDir] then
-              if bSymLinks or not fdata.FileAttributes:find("e") then
-                tRecurseGuard[realDir] = true
+            local isReparse = fdata.FileAttributes:find("e")
+            if bSymLinks or not isReparse then
+              local realDir = isReparse and far.GetReparsePointInfo(fullname) or fullname
+              local key = realDir:lower()
+              if not tRecurseGuard[key] then
+                tRecurseGuard[key] = true
                 if Recurse(realDir) then
                   hndl:FindClose(); return true
                 end
@@ -230,8 +232,11 @@ local function RecursiveSearch (sInitDir, UserFunc, Flags, FileFilter,
   end
 
   local realDir = far.GetReparsePointInfo(sInitDir) or sInitDir
-  tRecurseGuard[realDir] = true
-  Recurse(realDir)
+  local key = realDir:lower()
+  if not tRecurseGuard[key] then
+    tRecurseGuard[key] = true
+    Recurse(realDir)
+  end
 end
 
 
@@ -258,8 +263,9 @@ local function GetFileEncoding (fp, nBytes)
 
   -- Try IsTextUnicode()
   local nCodePage
+  nBytes = nBytes or 0x8000
   fp:seek("set", 0)
-  local Buffer = fp:read(nBytes or 0x8000)
+  local Buffer = fp:read(nBytes)
   fp:seek("set", 0)
   if Buffer and #Buffer >= 2 then
     local FF = libUCD.GetFlags()
@@ -378,8 +384,7 @@ local function GetCodePages (aData)
     if cp then return tonumber(cp), text end
   end
 
-  local items = {
-    SelectIndex = 1,
+  local predefined = {
     { Text = M.MDefaultCodePages, CodePage = -1 },
     { Text = M.MCheckedCodePages, CodePage = -2 },
     ---------------------------------------------------------------------------
@@ -396,10 +401,13 @@ local function GetCodePages (aData)
     { Text = M.MOtherCodePages,   Flags = F.LIF_SEPARATOR },
   }
 
-  -- Fill predefined code pages
+  -- Fill predefined code pages (skipping duplicates, e.g. when OEMCP/ACP == UTF-8)
+  local items = { SelectIndex = 1 }
   local used = {}
-  for _,v in ipairs(items) do
-    if v.CodePage then
+  for _,v in ipairs(predefined) do
+    if not v.CodePage then
+      items[#items+1] = v
+    elseif not used[v.CodePage] then
       used[v.CodePage] = true
       local info = win.GetCPInfo(v.CodePage)
       if info then
@@ -411,6 +419,7 @@ local function GetCodePages (aData)
         v.Flags = bor(v.Flags or 0, F.LIF_SELECTED)
         items.SelectIndex = nil
       end
+      items[#items+1] = v
     end
   end
 
@@ -491,7 +500,6 @@ local replaceGuid = "F7118D4A-FBC3-482E-A462-0167DF7CC346"
 local grepGuid    = "74D7F486-487D-40D0-9B25-B2BB06171D86"
 
 local function PanelDialog  (aOp, aData, aScriptCall)
-  local insert = table.insert
   local W = 35
   local Items = {
     width = 2*W+6;
@@ -499,63 +507,64 @@ local function PanelDialog  (aOp, aData, aScriptCall)
     guid = aOp=="search" and searchGuid or aOp=="replace" and replaceGuid or grepGuid;
   }
   local Frame = CreateSRFrame(Items, aData, nil, aScriptCall)
+  local insert = function(t) table.insert(Items, t) end
   ------------------------------------------------------------------------------
   local title = aOp=="search" and M.MTitleSearch or aOp=="replace" and M.MTitleReplace or M.MTitleGrep
-  insert(Items, { tp="dbox"; text=title; })
+  insert { tp="dbox"; text=title; }
   Frame:InsertInDialog(true, aOp)
   ------------------------------------------------------------------------------
-  insert(Items, { tp="sep"; })
+  insert { tp="sep"; }
 if aOp == "search" then
-  insert(Items, { tp="text"; text=M.MDlgCodePages; })
-  insert(Items, { tp="combobox"; name="cmbCodePage"; list=GetCodePages(aData); dropdown=1; noauto=1; })
+  insert { tp="text"; text=M.MDlgCodePages; }
+  insert { tp="combobox"; name="cmbCodePage"; list=GetCodePages(aData); dropdown=1; noauto=1; }
 end
-  insert(Items, { tp="text"; text=M.MDlgSearchArea; })
-  insert(Items, { tp="combobox"; name="cmbSearchArea"; list=GetSearchAreas(aData); x2=W+1; dropdown=1; noload=1; })
+  insert { tp="text"; text=M.MDlgSearchArea; }
+  insert { tp="combobox"; name="cmbSearchArea"; list=GetSearchAreas(aData); x2=W+1; dropdown=1; noload=1; }
 if aOp == "search" then
-  insert(Items, { tp="chbox"; name="bSearchFolders";  text=M.MDlgSearchFolders;  ystep=-1; x1=W+5; })
-  insert(Items, { tp="chbox"; name="bSearchSymLinks"; text=M.MDlgSearchSymLinks; ystep=1;  x1=W+5; })
+  insert { tp="chbox"; name="bSearchFolders";  text=M.MDlgSearchFolders;  ystep=-1; x1=W+5; }
+  insert { tp="chbox"; name="bSearchSymLinks"; text=M.MDlgSearchSymLinks; ystep=1;  x1=W+5; }
 else
-  insert(Items, { tp="chbox"; name="bSearchSymLinks"; text=M.MDlgSearchSymLinks; ystep=0;  x1=W+5; })
+  insert { tp="chbox"; name="bSearchSymLinks"; text=M.MDlgSearchSymLinks; ystep=0;  x1=W+5; }
 end
   local X1 =   5 + M.MDlgUseDirFilter:gsub("&",""):len()  + 5
   local X2 = W+5 + M.MDlgUseFileFilter:gsub("&",""):len() + 5
-  insert(Items, { tp="chbox"; name="bUseDirFilter";  text=M.MDlgUseDirFilter;                       })
-  insert(Items, { tp="butt";  name="btnDirFilter";   text=M.MDlgBtnDirFilter; btnnoclose=1; x1=X1;  y1=""; })
-  insert(Items, { tp="chbox"; name="bUseFileFilter";  text=M.MDlgUseFileFilter;             x1=W+5; y1=""; })
-  insert(Items, { tp="butt";  name="btnFileFilter";   text=M.MDlgBtnFileFilter;  y1="";     x1=X2; btnnoclose=1; })
-  insert(Items, { tp="sep"; })
+  insert { tp="chbox"; name="bUseDirFilter";  text=M.MDlgUseDirFilter; }
+  insert { tp="butt";  name="btnDirFilter";   text=M.MDlgBtnDirFilter; btnnoclose=1; x1=X1;  y1=""; }
+  insert { tp="chbox"; name="bUseFileFilter";  text=M.MDlgUseFileFilter;             x1=W+5; y1=""; }
+  insert { tp="butt";  name="btnFileFilter";   text=M.MDlgBtnFileFilter;  y1="";     x1=X2; btnnoclose=1; }
+  insert { tp="sep"; }
 
 if aOp == "replace" then
   local HIST_INITFUNC   = _Plugin.DialogHistoryPath .. "InitFunc"
   local HIST_FINALFUNC  = _Plugin.DialogHistoryPath .. "FinalFunc"
-  insert(Items, { tp="chbox"; name="bAdvanced";    text=M.MDlgAdvanced; })
-  insert(Items, { tp="text";  name="labInitFunc";  text=M.MDlgInitFunc; })
-  insert(Items, { tp="edit";  name="sInitFunc";    x2=W+1; hist=HIST_INITFUNC; ext="lua"; })
-  insert(Items, { tp="text";  name="labFinalFunc"; x1=W+4; text=M.MDlgFinalFunc; ystep=-1; })
-  insert(Items, { tp="edit";  name="sFinalFunc";   x1=""; hist=HIST_FINALFUNC; ext="lua"; })
-  insert(Items, { tp="sep"; })
+  insert { tp="chbox"; name="bAdvanced";    text=M.MDlgAdvanced; }
+  insert { tp="text";  name="labInitFunc";  text=M.MDlgInitFunc; }
+  insert { tp="edit";  name="sInitFunc";    x2=W+1; hist=HIST_INITFUNC; ext="lua"; }
+  insert { tp="text";  name="labFinalFunc"; x1=W+4; text=M.MDlgFinalFunc; ystep=-1; }
+  insert { tp="edit";  name="sFinalFunc";   x1=""; hist=HIST_FINALFUNC; ext="lua"; }
+  insert { tp="sep"; }
 end
 
 if aOp=="grep" then
-  insert(Items, { tp="chbox"; name="bGrepShowLineNumbers"; text=M.MDlgGrepShowLineNumbers; })
-  insert(Items, { tp="chbox"; name="bGrepHighlight";       text=M.MDlgGrepHighlight;       })
-  insert(Items, { tp="chbox"; name="bGrepInverseSearch";   text=M.MDlgGrepInverseSearch;   })
-  insert(Items, { tp="text";    x1=W+5;  ystep=-2;         text=M.MDlgGrepContextBefore;   })
-  insert(Items, { tp="fixedit"; name="sGrepLinesBefore"; x1=W+31; ystep=0; mask="99999"; val="0"; })
-  insert(Items, { tp="text";    x1=W+5;                    text=M.MDlgGrepContextAfter;    })
-  insert(Items, { tp="fixedit"; name="sGrepLinesAfter";  x1=W+31; ystep=0; mask="99999"; val="0"; })
-  insert(Items, { tp="sep"; ystep=2; })
+  insert { tp="chbox"; name="bGrepShowLineNumbers"; text=M.MDlgGrepShowLineNumbers; }
+  insert { tp="chbox"; name="bGrepHighlight";       text=M.MDlgGrepHighlight;       }
+  insert { tp="chbox"; name="bGrepInverseSearch";   text=M.MDlgGrepInverseSearch;   }
+  insert { tp="text";    x1=W+5;  ystep=-2;         text=M.MDlgGrepContextBefore;   }
+  insert { tp="fixedit"; name="sGrepLinesBefore"; x1=W+31; ystep=0; mask="99999"; val="0"; }
+  insert { tp="text";    x1=W+5;                    text=M.MDlgGrepContextAfter;    }
+  insert { tp="fixedit"; name="sGrepLinesAfter";  x1=W+31; ystep=0; mask="99999"; val="0"; }
+  insert { tp="sep"; ystep=2; }
 end
 
-  insert(Items, { tp="butt"; centergroup=1; text=M.MOk; default=1; name="btnOk"; nohilite=1;       })
+  insert { tp="butt"; centergroup=1; text=M.MOk; default=1; name="btnOk"; nohilite=1; }
 if aOp == "grep" then
-  insert(Items, { tp="butt"; centergroup=1; text=M.MDlgBtnCount;   name="btnCount"; })
+  insert { tp="butt"; centergroup=1; text=M.MDlgBtnCount;   name="btnCount"; }
 end
-  insert(Items, { tp="butt"; centergroup=1; text=M.MDlgBtnPresets; name="btnPresets";   btnnoclose=1; })
+  insert { tp="butt"; centergroup=1; text=M.MDlgBtnPresets; name="btnPresets";   btnnoclose=1; }
 if aOp == "search" then
-  insert(Items, { tp="butt"; centergroup=1; text=M.MDlgBtnConfig;  name="btnConfig";    btnnoclose=1; })
+  insert { tp="butt"; centergroup=1; text=M.MDlgBtnConfig;  name="btnConfig";    btnnoclose=1; }
 end
-  insert(Items, { tp="butt"; centergroup=1; text=M.MCancel; cancel=1; nohilite=1; })
+  insert { tp="butt"; centergroup=1; text=M.MCancel; cancel=1; nohilite=1; }
   ------------------------------------------------------------------------------
   local dlg = sd.New(Items)
   local Pos,Elem = dlg:Indexes()
@@ -708,11 +717,22 @@ local function MakeItemList (panelInfo, searchArea)
       local curdir_slash = bPlugin and "" or sPanelDir:gsub("\\?$","\\",1)
       for i=1, panelInfo.SelectedItemsNumber do
         local item = panel.GetSelectedPanelItem(nil, 1, i)
-        itemList[#itemList+1] = curdir_slash .. item.FileName
+        if item.FileName ~= ".." and item.FileName ~= "." then
+          itemList[#itemList+1] = curdir_slash .. item.FileName
+        end
       end
     end
   elseif searchArea == "RootFolder" then
-    itemList[1] = sPanelDir:sub(1,3)
+    local root =
+      sPanelDir:match([[^\\%?\UNC\[^\]+\[^\]+]]) or
+      sPanelDir:match([[^\\%?\[^\]+]]) or
+      sPanelDir:match([[^\\[^\]+\[^\]+]]) or
+      sPanelDir:match("^%a:")
+    if root then
+      itemList[1] = root .. "\\"
+    elseif sPanelDir ~= "" then
+      itemList[1] = sPanelDir:sub(1,3)
+    end
   elseif searchArea == "NonRemovDrives" or searchArea == "LocalDrives" then
     for _,drive in ipairs(win.GetLogicalDriveStrings()) do
       local tp = win.GetDriveType(drive)
@@ -729,7 +749,14 @@ local function MakeItemList (panelInfo, searchArea)
   elseif searchArea == "PathFolders" then
     flags = {}
     local path = win.GetEnv("PATH")
-    if path then path:gsub("[^;]+", function(c) itemList[#itemList+1]=c end) end
+    if path then
+      path:gsub("[^;]+", function(c)
+        c = c:gsub('^"(.*)"$', "%1")
+        if c ~= "" then
+          itemList[#itemList+1] = c
+        end
+      end)
+    end
   end
 
   return itemList, flags
@@ -760,7 +787,14 @@ local function GetActiveCodePages (aData)
       if t and t[1] then return t end
     end
   end
-  return { win.GetOEMCP(), win.GetACP(), 1200, 1201, 65000, CP_UTF8 }
+  local out, seen = {}, {}
+  for _, cp in ipairs { win.GetOEMCP(), win.GetACP(), 1200, 1201, 65000, CP_UTF8 } do
+    if not seen[cp] then
+      seen[cp] = true
+      out[#out+1] = cp
+    end
+  end
+  return out
 end
 
 
@@ -976,31 +1010,27 @@ local function CollectAllItems (aData, tParams, fFileMask, fDirMask, fDirExMask,
     local isFile = itemInfo and not itemInfo.FileAttributes:find("d")
     ---------------------------------------------------------------------------
     if isFile then
-      if fFileMask(itemFullName) then
-        itemInfo.FullName = itemFullName
-        table.insert(fileList, itemInfo)
+      if not FileFilter or FileFilter:IsFileInFilter(itemInfo) then
+        if fFileMask(itemInfo.FileName) then
+          itemInfo.FullName = itemFullName
+          table.insert(fileList, itemInfo)
+        end
       end
-    else
-      if (area == "FromCurrFolder" or area == "OnlyCurrFolder") and bPlugin then
-        itemInfo.FullName = itemFullName
-        table.insert(fileList, itemInfo)
-      end
-      if not (area == "OnlyCurrFolder" and bPlugin) then
-        RecursiveSearch(itemFullName,
-          function(fdata, fullname)
-            if fdata == "display_state" then
-              return DisplayListState(#fileList, userbreak)
+    elseif not (area == "OnlyCurrFolder" and bPlugin) then
+      RecursiveSearch(itemFullName,
+        function(fdata, fullname)
+          if fdata == "display_state" then
+            return DisplayListState(#fileList, userbreak) and "break"
+          end
+          if not fdata.FileAttributes:find("d") then
+            local n = #fileList
+            fdata.FullName = fullname
+            table.insert(fileList, fdata)
+            if n % 10 == 0 then
+              if DisplayListState(n, userbreak) then return "break" end
             end
-            if not fdata.FileAttributes:find("d") then
-              local n = #fileList
-              fdata.FullName = fullname
-              table.insert(fileList, fdata)
-              if n % 10 == 0 then
-                if DisplayListState(n, userbreak) then return "break"; end
-              end
-            end
-          end, flags, FileFilter, fFileMask, fDirMask, fDirExMask, tRecurseGuard)
-      end
+          end
+        end, flags, FileFilter, fFileMask, fDirMask, fDirExMask, tRecurseGuard)
     end
     if userbreak.fullcancel then break end
   end
@@ -1008,30 +1038,56 @@ local function CollectAllItems (aData, tParams, fFileMask, fDirMask, fDirExMask,
 end
 
 
+local function ToExtendedPath (fullname)
+  if string.sub(fullname, 1, 4) == [[\\?\]] then
+    return fullname
+  elseif string.sub(fullname, 1, 2) == [[\\]] then
+    return [[\\?\UNC\]] .. string.sub(fullname, 3)
+  else
+    return [[\\?\]] .. fullname
+  end
+end
+
+
 local function Replace_CreateOutputFile (fullname, numlines, codepage, bom, userbreak)
   local fOut, tmpname
   for k = 0,999 do
     local name = ("%s.%03d.tmp"):format(fullname, k)
-    if win.GetFileAttr(name) == nil then tmpname=name; break; end
+    if win.GetFileAttr(name) == nil then tmpname = name; break end
   end
   if tmpname ~= nil then
     if numlines <= 0 then
       fOut = io.open(tmpname, "wb")
-      if bom then fOut:write(bom) end
+      if fOut and bom then
+        if not fOut:write(bom) then
+          fOut:close()
+          win.DeleteFile(tmpname)
+          return nil
+        end
+      end
     else
       local fIn = io.open(fullname, "rb")
       if fIn then
         fOut = io.open(tmpname, "wb")
         if fOut then
+          local ok = true
           if bom then
             fIn:seek("set", #bom)
-            fOut:write(bom)
+            ok = fOut:write(bom)
           end
-          for line, eol in Lines(fIn, codepage, userbreak) do
-            if codepage == 1201 then line = SwapEndian(line) end
-            fOut:write(line, eol)
-            numlines = numlines - 1
-            if numlines == 0 then break end
+          if ok then
+            for line, eol in Lines(fIn, codepage, userbreak) do
+              if codepage == 1201 then line = SwapEndian(line) end
+              ok = fOut:write(line, eol)
+              if not ok then break end
+              numlines = numlines - 1
+              if numlines == 0 then break end
+            end
+          end
+          if not ok then
+            fOut:close()
+            win.DeleteFile(tmpname)
+            fOut = nil
           end
         end
         fIn:close()
@@ -1152,14 +1208,18 @@ local function GetReplaceChoice(
     for i,h in ipairs(heights) do
       if i~=9 and i~=13 then avail = avail-h end
     end
+    if not heights[13] then
+      heights[9] = math.max(1, avail - 1)
+      return true
+    end
     avail = avail + 1 -- compensate for newline heights[11]
     local half = math.floor(avail / 2)
     if heights[9] <= half then
-      heights[13] = avail - (heights[9] + 2)
+      heights[13] = math.max(1, avail - (heights[9] + 2))
     elseif heights[13] <= half then
-      heights[9] = avail - (heights[13] + 2)
+      heights[9] = math.max(1, avail - (heights[13] + 2))
     else
-      heights[9], heights[13] = half - 1, avail - half - 1
+      heights[9], heights[13] = math.max(1, half - 1), math.max(1, avail - half - 1)
     end
     return true
   end
@@ -1192,7 +1252,7 @@ end
 
 local function Replace_ProcessFile (fdata, cdata)
   local fullname = fdata.FullName
-  local ExtendedName = [[\\?\]] .. fullname
+  local ExtendedName = ToExtendedPath(fullname)
   local fp = io.open(ExtendedName, "rb")
   if not fp then
     MsgCannotOpenFile(fullname)
@@ -1211,23 +1271,37 @@ local function Replace_ProcessFile (fdata, cdata)
   local fout, tmpname
   local nMatches, nReps = 0, 0
   local numline = 0
+  local writeErr = false
 
   local len, sub
   if bWideCharRegex then len, sub = win.lenW, win.subW
   else len, sub = ("").len, ("").sub
   end
 
+  local function writeOut (...)
+    if not fout:write(...) then
+      writeErr = true
+      return false
+    end
+    return true
+  end
+
+  local function writeRawLine (line, eol)
+    if nCodePage == 1201 then line = SwapEndian(line) end
+    return writeOut(line, eol)
+  end
+
   local Convert, Reconvert = Replace_GetConvertors (bWideCharRegex, nCodePage)
   local lines_iter = --[[cdata.bFileAsLine and Lines2 or]] Lines
   for line, eol in lines_iter(fp, nCodePage, userbreak) do
     if bSkipAll then
-      fout:write(line, eol)
+      if not writeRawLine(line, eol) then break end
     else
       numline = numline + 1
       -------------------------------------------------------------------------
       local Line = Convert(line)
       if not Line then
-        if fout then fout:write(line, eol) end
+        if fout and not writeRawLine(line, eol) then break end
       else
         -- iterate on current line
         local x = 1
@@ -1281,35 +1355,40 @@ local function Replace_ProcessFile (fdata, cdata)
                     fout:close()
                     win.DeleteFile(tmpname)
                   end
-                  ErrorMsg(M.MErrorCreateOutputFile)
+                  if not userbreak.cancel then
+                    ErrorMsg(M.MErrorCreateOutputFile)
+                  end
                   return
                 end
                 if not bDeleteLine then
-                  fout:write(Reconvert(sub(Line, 1, x-1)))
+                  if not writeOut(Reconvert(sub(Line, 1, x-1))) then break end
                 end
               end
               if bDeleteLine then break end
-              fout:write(Reconvert(sub(Line, x, fr-1)), Reconvert(sRepFinal))
+              if not writeOut(Reconvert(sub(Line, x, fr-1)), Reconvert(sRepFinal)) then break end
             else
-              if fout then fout:write(Reconvert(sub(Line, x, fr-1)), Reconvert(sCurMatch)) end
+              if fout and not writeOut(Reconvert(sub(Line, x, fr-1)), Reconvert(sCurMatch)) then break end
             end
           else -- if not sRepFinal:
-            if fout then fout:write(Reconvert(sub(Line, x, fr-1)), Reconvert(sCurMatch)) end
+            if fout and not writeOut(Reconvert(sub(Line, x, fr-1)), Reconvert(sCurMatch)) then break end
           end
           ----------------------------------------------------------------------
-          if to >= x then
+          if to >= fr then
             x = to + 1
           else
-            if fout then fout:write(Reconvert(sub(Line, x, x))) end
-            x = x + 1
+            if fout and fr <= linelen then
+              if not writeOut(Reconvert(sub(Line, fr, fr))) then break end
+            end
+            x = fr + 1
           end
           ----------------------------------------------------------------------
           if x > linelen then break end
           if bSkipAll then break end
         end -- iterate on current line
+        if writeErr then break end
         if fout then
           if not bDeleteLine then
-            fout:write(Reconvert(sub(Line, x)), eol)
+            if not writeOut(Reconvert(sub(Line, x)), eol) then break end
           end
         else
           if bSkipAll then break end
@@ -1327,26 +1406,46 @@ local function Replace_ProcessFile (fdata, cdata)
   end
   fp:close()
   if fout then
-    fout:close()
-    if userbreak.cancel then
+    local okClose = fout:close()
+    if userbreak.cancel or writeErr or not okClose then
       win.DeleteFile(tmpname)
+      if not userbreak.cancel then
+        ErrorMsg(M.MErrorCreateOutputFile .. "\n" .. fullname)
+      end
     else
+      local bakname
+      local okMoveOrig = false
       if cdata.bMakeBackupCopy then
         local name, num = regex.match(ExtendedName, [[^(.*)\.(\d+)\.bak$]], nil, "i")
         if not name then name, num = ExtendedName, 0 end
         num = tonumber(num)
         for k = num+1, 999 do
-          local bakname = ("%s.%03d.bak"):format(name, k)
-          if win.RenameFile(ExtendedName, bakname) then break end
+          local candidate = ("%s.%03d.bak"):format(name, k)
+          if win.RenameFile(ExtendedName, candidate) then
+            bakname = candidate
+            okMoveOrig = true
+            break
+          end
         end
       else
         win.SetFileAttr(ExtendedName, "")
-        win.DeleteFile(ExtendedName)
+        okMoveOrig = win.DeleteFile(ExtendedName)
+        if not okMoveOrig then
+          win.SetFileAttr(ExtendedName, fdata.FileAttributes)
+        end
       end
-      win.RenameFile(tmpname, ExtendedName)
-      win.SetFileAttr(ExtendedName, fdata.FileAttributes)
-      cdata.nFilesModified = cdata.nFilesModified + 1
-      cdata.nRepsTotal = cdata.nRepsTotal + nReps
+
+      if okMoveOrig and win.RenameFile(tmpname, ExtendedName) then
+        win.SetFileAttr(ExtendedName, fdata.FileAttributes)
+        cdata.nFilesModified = cdata.nFilesModified + 1
+        cdata.nRepsTotal = cdata.nRepsTotal + nReps
+      else
+        if bakname then
+          win.RenameFile(bakname, ExtendedName)
+        end
+        win.DeleteFile(tmpname)
+        ErrorMsg(M.MErrorCreateOutputFile .. "\n" .. fullname)
+      end
     end
   end
 end
@@ -1355,7 +1454,7 @@ end
 -- cdata.sOp: operation - either "grep" or "count"
 local function Grep_ProcessFile (fdata, cdata)
   local fullname = fdata.FullName
-  local fp = io.open(fullname,"rb") or io.open([[\\?\]]..fullname,"rb")
+  local fp = io.open(fullname, "rb") or io.open(ToExtendedPath(fullname), "rb")
   if not fp then
     MsgCannotOpenFile(fullname)
     return
@@ -1390,49 +1489,45 @@ local function Grep_ProcessFile (fdata, cdata)
       -- iterate on current line
       local x = 1
       local linelen = len(Line)
+      local bFound = false
       while true do
-        local bFound
         local fr, to, collect = ufind_method(Regex, Line, x)
-        if fr then
-          if not (cdata.sOp == "grep" and cdata.tGrep.bSkip and collect[1]) then
-            bFound = true
-            nMatches = nMatches+1
-          end
-        end
-        ----------------------------------------------------------------------
-        if cdata.sOp == "grep" and x == 1 then
-          if (not bFound) == grepInverse then -- 'not' needed for conversion to boolean
-            if qLinesBefore then
-              local size = qLinesBefore:size()
-              for k=1, size do
-                tGrep[#tGrep+1] = -(numline - size + k - 1)
-                tGrep[#tGrep+1] = qLinesBefore:get(k)
-              end
-              qLinesBefore:clear()
-            end
-            numline_match = numline
-            tGrep[#tGrep+1] = numline
-            tGrep[#tGrep+1] = Line
-          else
-            if numline_match and numline-numline_match <= grepAfter then
-              tGrep[#tGrep+1] = -numline
-              tGrep[#tGrep+1] = Line
-            elseif qLinesBefore then
-              qLinesBefore:push(Line)
-            end
-          end
-        end
-        ----------------------------------------------------------------------
         if not fr then break end
+        if not (cdata.tGrep.bSkip and collect[1]) then
+          bFound = true
+          nMatches = nMatches + 1
+        end
         ----------------------------------------------------------------------
-        if to >= x then
+        if to >= fr then
           x = to + 1
         else
-          x = x + 1
+          x = fr + 1
         end
         ----------------------------------------------------------------------
         if x > linelen then break end
       end -- iterate on current line
+      if cdata.sOp == "grep" then
+        if (not bFound) == grepInverse then
+          if qLinesBefore then
+            local size = qLinesBefore:size()
+            for k=1, size do
+              tGrep[#tGrep+1] = -(numline - size + k - 1)
+              tGrep[#tGrep+1] = qLinesBefore:get(k)
+            end
+            qLinesBefore:clear()
+          end
+          numline_match = numline
+          tGrep[#tGrep+1] = numline
+          tGrep[#tGrep+1] = Line
+        else
+          if numline_match and numline-numline_match <= grepAfter then
+            tGrep[#tGrep+1] = -numline
+            tGrep[#tGrep+1] = Line
+          elseif qLinesBefore then
+            qLinesBefore:push(Line)
+          end
+        end
+      end
     end -- if Line
     if fdata.FileSize >= 1e6 and numline%100 == 0 then
       local pos = fp:seek("cur")
@@ -1461,8 +1556,6 @@ local function ReplaceOrGrep (aOp, aData, aWithDialog, aScriptCall)
   end
   if not (sOp and tParams) then return end
   ----------------------------------------------------------------------------
-  if sOp=="replace" and aData.bAdvanced then tParams.InitFunc() end
-  ----------------------------------------------------------------------------
   local fFileMask = MaskGenerator(aData.sFileMask)
   if not fFileMask then return end
   local fDirMask, fDirExMask = GetDirFilterFunctions(aData)
@@ -1476,9 +1569,14 @@ local function ReplaceOrGrep (aOp, aData, aWithDialog, aScriptCall)
   local fileList = CollectAllItems(aData, tParams, fFileMask, fDirMask, fDirExMask, userbreak)
   if userbreak.fullcancel then
     far.AdvControl("ACTL_REDRAWALL")
-    return ReplaceOrGrep(aOp, aData, aWithDialog, aScriptCall)
+    if aWithDialog then
+      return ReplaceOrGrep(aOp, aData, aWithDialog, aScriptCall)
+    end
+    return
   end
   local timeSearch = clock() - last_clock - userbreak.time
+  ----------------------------------------------------------------------------
+  if sOp=="replace" and aData.bAdvanced then tParams.InitFunc() end
 
   -----------------------------------------------------------------------------
   -- Search and replace in files: prepare data
@@ -1519,7 +1617,7 @@ local function ReplaceOrGrep (aOp, aData, aWithDialog, aScriptCall)
   for _,fdata in ipairs(fileList) do
     if userbreak:ConfirmEscape() then break end
     local bCanProcess = true
-    if bCanProcess and sOp == "replace" and fdata.FileAttributes:find("r") then
+    if sOp == "replace" and fdata.FileAttributes:find("r") then
       if sProcessReadonly == "none" then
         bCanProcess = false
       elseif sProcessReadonly ~= "all" then
@@ -1581,10 +1679,12 @@ local function ReplaceOrGrep (aOp, aData, aWithDialog, aScriptCall)
       table.insert(items, { M.MPanelFin_TimeProcess,      FormatTime(timeProcess) .. " s" })
       ----------------------------------------------------------------------------------------------
       libMessage.TableBox(items, M.MMenuTitle)
-    else
+    elseif aWithDialog then
       if userbreak.fullcancel or 1==far.Message(M.MNoFilesFound,M.MMenuTitle,M.MButtonsNewSearch) then
         return ReplaceOrGrep(aOp, aData, aWithDialog, aScriptCall)
       end
+    elseif not userbreak.fullcancel then
+      far.Message(M.MNoFilesFound, M.MMenuTitle)
     end
   end
 
@@ -1624,9 +1724,13 @@ local function ReplaceOrGrep (aOp, aData, aWithDialog, aScriptCall)
           ActivateHighlight(true)
         end
       end
-    else
-      if userbreak.fullcancel or 1==far.Message(M.MNoFilesFound,M.MMenuTitle,M.MButtonsNewSearch) then
-        return ReplaceOrGrep(aOp, aData, aWithDialog, aScriptCall)
+    elseif not aScriptCall then
+      if aWithDialog then
+        if userbreak.fullcancel or 1==far.Message(M.MNoFilesFound,M.MMenuTitle,M.MButtonsNewSearch) then
+          return ReplaceOrGrep(aOp, aData, aWithDialog, aScriptCall)
+        end
+      elseif not userbreak.fullcancel then
+        far.Message(M.MNoFilesFound, M.MMenuTitle)
       end
     end
   end
@@ -1672,6 +1776,7 @@ local function InitTmpPanel()
     return Info
   end
 
+  local tpClosePanel = export.ClosePanel
   export.ClosePanel = function(object, handle)
     local hist = _Plugin.HField("tmppanel")
     if hist.PreserveContents then
@@ -1679,6 +1784,9 @@ local function InitTmpPanel()
       _Plugin.FileList.NoDuplicates = true
     else
       _Plugin.FileList = nil
+    end
+    if tpClosePanel then
+      return tpClosePanel(object, handle)
     end
   end
 end

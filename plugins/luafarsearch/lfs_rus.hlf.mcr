@@ -38,7 +38,7 @@ $ #LuaFAR Search (версия #{VER_STRING})#
 
 ^#БИБЛИОТЕКИ, ИСПОЛЬЗУЕМЫЕ ПЛАГИНОМ#
  #Universal Charset Detector# : ucd.dll
- #Lrexlib#                    : rex_onig.dll, rex_pcre.dll, rex_pcre2.dll (опционально)
+ #Lrexlib#                    : rex_onig.dll, rex_pcre2.dll (опционально)
  #Oniguruma#                  : onig.dll (опционально)
  #PCRE2#                      : pcre2.dll (опционально)
 

@@ -1,6 +1,12 @@
 ------------------------------------------------------------------
   Legend:   [+] added;   [-] deleted;   [*] changed;   [!] fixed;
 ------------------------------------------------------------------
+latest
+  [!] 16 bugs were fixed by AI in lfs_editengine.lua.
+      16 tests were added for these fixed bugs.
+
+2026-12-08, v4.3.0
+  [!] Many fixes in panel search / replace / grep.
 
 2026-12-05, v4.2.0
   [!] Editor replace: fix preserving missing EOL of the starting line.

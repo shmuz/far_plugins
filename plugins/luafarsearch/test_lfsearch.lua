@@ -36,17 +36,19 @@ local function ProtectedAssert(condition, msg)
 end
 
 local function GetEditorText()
+  local info = editor.GetInfo()
   local t = {}
-  editor.SetPosition(nil, 1, 1)
-  for i=1, editor.GetInfo().TotalLines do
+  for i=1, info.TotalLines do
     t[i] = editor.GetString(nil, i, 2)
   end
+  editor.SetPosition(nil, info)
   return table.concat(t, "\n")
 end
 
 local function SetEditorText(str)
   editor.SetParam(nil, F.ESPT_EXPANDTABS, F.EXPAND_NOTABS)
   editor.SetParam(nil, F.ESPT_AUTOINDENT, false)
+  editor.Select(nil, "BTYPE_NONE")
   editor.SetPosition(nil,1,1)
   for _=1, editor.GetInfo().TotalLines do
     editor.DeleteString()
@@ -657,6 +659,288 @@ local function test_bug_20161108 (lib)
   end
 end
 
+local function WithSelectFound (fn)
+  local saved = GetHistory("config", "bSelectFound")
+  SetHistory("config", "bSelectFound", true)
+  local ok, err = pcall(fn)
+  SetHistory("config", "bSelectFound", saved)
+  if not ok then error(err, 0) end
+end
+
+local function test_EditEngineBugs (lib)
+  local dt
+
+  -- 1. DoReplace must close EUR_BEGIN undo group when fReplace throws an error.
+  SetEditorText("a\nb\nc")
+  dt = {
+    sRegexLib = lib,
+    sOrigin = "scope",
+    bRegExpr = true,
+    sSearchPat = ".",
+    bRepIsFunc = true,
+    sReplacePat = "if LN == 3 then error('boom') end; return LN==1 and 'A' or 'B'",
+  }
+  editor.SetPosition(nil, 1, 1)
+  pcall(lfsearch.EditorAction, "test:replace", dt)
+  AssertEditorText("A\nB\nc")
+  editor.UndoRedo(nil, "EUR_UNDO")
+  AssertEditorText("a\nb\nc")
+
+  -- 2. Deleting tInfo.CurLine in Pass 1 must not let Pass 2 re-process the shifted neighbor line.
+  SetEditorText("one\n123 DEL\nabc")
+  dt = {
+    CurLine = 2, CurPos = 5,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bSearchBack = false,
+    bRegExpr = true,
+    sSearchPat = "DEL|abc",
+    bRepIsFunc = true,
+    sReplacePat = "return T[0]=='DEL' or 'abc!'",
+  }
+  RunEditorAction(lib, "test:replace", dt, 2, 2)
+  AssertEditorText("one\nabc!")
+
+  -- 3. bDelNonMatchLine + bWrapAround must defer deleting CurLine in Pass 1 until Pass 2.
+  SetEditorText("foo bar\nother\n")
+  dt = {
+    CurLine = 1, CurPos = 5,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bSearchBack = false,
+    bDelNonMatchLine = true,
+    bRegExpr = true,
+    sSearchPat = "foo",
+    sReplacePat = "$0",
+  }
+  RunEditorAction(lib, "test:replace", dt, 1, 3)
+  AssertEditorText("foo bar\n")
+
+  -- 4. bDelNonMatchLine + bWrapAround must not delete CurLine in Pass 2 if Pass 1 matched on it.
+  SetEditorText("foo\nbar foo")
+  dt = {
+    CurLine = 2, CurPos = 5,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bSearchBack = false,
+    bDelNonMatchLine = true,
+    bCaseSens = true,
+    sSearchPat = "foo",
+    sReplacePat = "FOO",
+  }
+  RunEditorAction(lib, "test:replace", dt, 2, 2)
+  AssertEditorText("FOO\nbar FOO")
+
+  -- 5. bDelNonMatchLine + bWrapAround must not abort Pass 2 early after deleting a line before CurLine.
+  SetEditorText("other\nfoo bar foo")
+  dt = {
+    CurLine = 2, CurPos = 9,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bSearchBack = false,
+    bDelNonMatchLine = true,
+    bCaseSens = true,
+    sSearchPat = "foo",
+    sReplacePat = "FOO",
+  }
+  RunEditorAction(lib, "test:replace", dt, 2, 3)
+  AssertEditorText("FOO bar FOO")
+
+  -- 6. Answering "no" to bDelNonMatchLine inside a block must restore block selection.
+  SetEditorText("aaa\nbbb\nccc\n")
+  editor.Select(nil, "BTYPE_STREAM", 1, 1, -1, 3)
+  local calls = 0
+  dt = {
+    sScope = "block",
+    sOrigin = "scope",
+    bDelNonMatchLine = true,
+    bConfirmReplace = true,
+    bRegExpr = true,
+    sSearchPat = "ccc",
+    sReplacePat = "$0",
+    fUserChoiceFunc = function()
+      calls = calls + 1
+      return calls == 1 and "no" or "yes"
+    end,
+  }
+  RunEditorAction(lib, "test:replace", dt, 1, 2)
+  AssertEditorText("aaa\nccc\n")
+
+  -- 7. Multi-line replace starting with an empty line + bDelEmptyLine in "yes" mode.
+  SetEditorText("a1a2\ndef")
+  dt = {
+    sOrigin = "scope",
+    sSearchPat = "a",
+    sReplacePat = "\nX",
+    bDelEmptyLine = true,
+    bConfirmReplace = true,
+    fUserChoiceFunc = function() return "yes" end,
+  }
+  RunEditorAction(lib, "test:replace", dt, 2, 2)
+  AssertEditorText("X1\nX2\ndef")
+
+  -- 8. Backward Pass 1 multi-line replace on CurLine must shift tInfo.CurLine for Pass 2.
+  SetEditorText("foo\na a\nbar")
+  dt = {
+    CurLine = 2, CurPos = 3,
+    sOrigin = "cursor",
+    bSearchBack = true,
+    bWrapAround = true,
+    sSearchPat = "a",
+    sReplacePat = "a\nZ",
+  }
+  RunEditorAction(lib, "test:replace", dt, 3, 3)
+  AssertEditorText("foo\na\nZ a\nZ\nba\nZr")
+
+  -- 9. Empty-match retry must respect the bLastLine wrap-around boundary.
+  SetEditorText("abcd")
+  dt = {
+    CurLine = 1, CurPos = 2,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bRegExpr = true,
+    sSearchPat = ".*?",
+    sReplacePat = "-",
+  }
+  RunEditorAction(lib, "test:count", dt, 5, 0)
+  RunEditorAction(lib, "test:replace", dt, 5, 5)
+  AssertEditorText("-a-b-c-d-")
+
+  -- 10. Interactive ("yes") replace on bLastLine must keep wrap boundary aligned.
+  SetEditorText("aa bb aa")
+  dt = {
+    CurLine = 1, CurPos = 4,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bConfirmReplace = true,
+    fUserChoiceFunc = function() return "yes" end,
+    sSearchPat = "a",
+    sReplacePat = "XXXX",
+  }
+  RunEditorAction(lib, "test:replace", dt, 4, 4)
+  AssertEditorText("XXXXXXXX bb XXXXXXXX")
+
+  SetEditorText("aa b")
+  dt = {
+    CurLine = 1, CurPos = 4,
+    sOrigin = "cursor",
+    bWrapAround = true,
+    bConfirmReplace = true,
+    fUserChoiceFunc = function() return "yes" end,
+    bRegExpr = true,
+    sSearchPat = "a|b",
+    bRepIsFunc = true,
+    sReplacePat = "return T[0]=='a' and '' or 'bb'",
+  }
+  RunEditorAction(lib, "test:replace", dt, 3, 3)
+  AssertEditorText(" bb")
+
+  -- 11. Multi-line "yes" replace selection end (non-empty tail & trailing newline).
+  WithSelectFound(function()
+    SetEditorText("123456")
+    dt = {
+      sOrigin = "scope",
+      sSearchPat = "34",
+      sReplacePat = "AB\nCDEF",
+      bConfirmReplace = true,
+      fUserChoiceFunc = function() return "yes" end,
+    }
+    RunEditorAction(lib, "test:replace", dt, 1, 1)
+    AssertEditorText("12AB\nCDEF56")
+    local s2 = editor.GetString(nil, 2, 0)
+    ProtectedAssert(s2.SelStart == 1 and s2.SelEnd == 4)
+
+    SetEditorText("3456")
+    dt.sReplacePat = "AB\n"
+    RunEditorAction(lib, "test:replace", dt, 1, 1)
+    AssertEditorText("AB\n56")
+    s2 = editor.GetString(nil, 2, 0)
+    ProtectedAssert(s2.SelStart < 1 or s2.SelEnd == 0)
+  end)
+
+  -- 12. Single-line "yes" replace inside a block must include part1 offset in selection.
+  WithSelectFound(function()
+    SetEditorText("123456")
+    editor.Select(nil, "BTYPE_STREAM", 1, 3, 4, 1) -- selects "3456"
+    dt = {
+      sScope = "block",
+      sOrigin = "scope",
+      sSearchPat = "34",
+      sReplacePat = "XY",
+      bConfirmReplace = true,
+      fUserChoiceFunc = function() return "yes" end,
+    }
+    RunEditorAction(lib, "test:replace", dt, 1, 1)
+    AssertEditorText("12XY56")
+    local s1 = editor.GetString(nil, 1, 0)
+    ProtectedAssert(s1.SelStart == 3 and s1.SelEnd == 4)
+  end)
+
+  -- 13. Backward "all" multi-line replace must position cursor at start of replacement.
+  SetEditorText("123a")
+  dt = {
+    sOrigin = "scope",
+    bSearchBack = true,
+    sSearchPat = "a",
+    sReplacePat = "X\nY",
+  }
+  RunEditorAction(lib, "test:replace", dt, 1, 1)
+  AssertEditorText("123X\nY")
+  local info = editor.GetInfo()
+  ProtectedAssert(info.CurLine == 1 and info.CurPos == 4)
+
+  -- 14. Forward "all" replace with multi-line followed by single-line substitution on one line.
+  WithSelectFound(function()
+    SetEditorText("a b")
+    dt = {
+      sOrigin = "scope",
+      bRegExpr = true,
+      sSearchPat = "a|b",
+      bRepIsFunc = true,
+      sReplacePat = "return T[0]=='a' and '11111\\n22' or 'ZZZ'",
+    }
+    RunEditorAction(lib, "test:replace", dt, 2, 2)
+    AssertEditorText("11111\n22 ZZZ")
+    local ei = editor.GetInfo()
+    local s1 = editor.GetString(nil, 1, 0)
+    local s2 = editor.GetString(nil, 2, 0)
+    ProtectedAssert(ei.CurLine == 2 and ei.CurPos == 7)
+    ProtectedAssert(s1.SelStart < 1 or s1.SelEnd == 0)
+    ProtectedAssert(s2.SelStart == 4 and s2.SelEnd == 6)
+  end)
+
+  -- 15. ShowFound must include part1 offset when scrolling horizontally inside a block.
+  local W = editor.GetInfo().WindowSizeX
+  SetEditorText(("x"):rep(W + 30) .. "TARGET")
+  editor.Select(nil, "BTYPE_STREAM", 1, W + 31, 6, 1)
+  dt = {
+    sScope = "block",
+    sOrigin = "scope",
+    bSearchBack = true,
+    sSearchPat = "TARGET",
+  }
+  RunEditorAction(lib, "test:search", dt, 1, 0)
+  info = editor.GetInfo()
+  ProtectedAssert(info.LeftPos + info.WindowSizeX - 1 >= W + 36)
+
+  -- 16. Multi-line block replacement must preserve a non-default original line EOL.
+  local origEol = OS_WIN and "\n" or "\r\n"
+  local repPat  = OS_WIN and "1\r\n2" or "1\n2"
+  SetEditorText("abc\ndef")
+  editor.SetString(nil, 1, "abc", origEol)
+  editor.Select(nil, "BTYPE_STREAM", 1, 1, 3, 1)
+  dt = {
+    sScope = "block",
+    sOrigin = "scope",
+    sSearchPat = "a",
+    sReplacePat = repPat,
+  }
+  RunEditorAction(lib, "test:replace", dt, 1, 1)
+  AssertEditorText("1\n2bc\ndef")
+  local s2 = editor.GetString(nil, 2, 0)
+  ProtectedAssert(s2.StringEOL == origEol)
+end
+
 function selftest.test_editor_search_replace (lib)
   assert(type(lfsearch) == "table")
   OpenHelperEditor()
@@ -674,6 +958,7 @@ function selftest.test_editor_search_replace (lib)
   test_bug_20120301 (lib)
   test_FindWordUnderCursor(lib)
   test_bug_20161108 (lib)
+  test_EditEngineBugs(lib)
   CloseHelperEditor()
 end
 
@@ -1257,6 +1542,45 @@ local function test_panel_encodings (lib)
   end
 end
 
+local function test_replace_permissions()
+  local dir = join(TestDir, "perm_test")
+  CreateTree(dir)
+  PrAssert(panel.SetPanelDirectory(nil, 1, dir))
+
+  local cases = {
+    { "exec.sh",    0x1ED }, -- 0755
+    { "priv.key",   0x180 }, -- 0600
+    { "grp.cfg",    0x1A0 }, -- 0640
+    { "shared.txt", 0x1B4 }, -- 0664
+  }
+
+  for _, bBak in ipairs { false, true } do
+    for _, c in ipairs(cases) do
+      local path = join(dir, c[1])
+      AddFile(dir, c[1], "foo\n")
+      PrAssert(win.chmod(path, c[2]))
+    end
+    local dt = {
+      sFileMask       = "*|*.bak",
+      sSearchArea     = "OnlyCurrFolder",
+      sRegexLib       = "far",
+      sSearchPat      = "foo",
+      sReplacePat     = "bar",
+      bMakeBackupCopy = bBak,
+    }
+    lfsearch.ReplaceFromPanel(dt)
+    for _, c in ipairs(cases) do
+      local path = join(dir, c[1])
+      PrAssert(ReadFile(path) == "bar\n")
+      local st = win.stat(path)
+      PrAssert(st and (st.mode % 0x200) == c[2])
+    end
+  end
+
+  panel.SetPanelDirectory(nil, 1, TestDir)
+  RemoveTree(dir)
+end
+
 function selftest.test_panels_search_replace (lib_list)
   assert(type(lfsearch) == "table")
   CreateTree()
@@ -1269,6 +1593,9 @@ function selftest.test_panels_search_replace (lib_list)
     end
   end
   test_dir_filter()
+  if not OS_WIN then
+    test_replace_permissions()
+  end
   panel.SetPanelDirectory(nil, 1, CurDir)
   RemoveTree()
 end
