@@ -107,11 +107,11 @@ local API = {
 
   ["cmdline"  ] = "string";
   ["macrocode"] = "string";
-  ["custom"   ] = "string"; -- file name
   ["web"      ] = "string";
 
   ["farconfig"] = "boolstring"; -- if ==true then take the default file name
   ["macros"   ] = "boolstring"; -- +++
+  ["custom"   ] = "boolstring"; -- +++
 }
 
 local function create_dialog_items()
@@ -193,15 +193,15 @@ local function get_data_from_dialog()
     out.macrocode = out.macrocode:match("^%s*(.-)%s*$")
 
     local nGood, nBad = tonumber(out.goodbuild), tonumber(out.badbuild)
-    out.goodbuild = out.goodbuild:find("^0") and math.min(nGood-FAR1_OFFSET,-1) or nGood
-    out.badbuild  = out.badbuild:find("^0")  and math.min(nBad-FAR1_OFFSET,-1)  or nBad
+    out.goodbuild = nGood and out.goodbuild:find("^%s*0") and math.min(nGood-FAR1_OFFSET,-1) or nGood
+    out.badbuild  = nBad  and out.badbuild:find("^%s*0")  and math.min(nBad-FAR1_OFFSET,-1)  or nBad
     out.web = out.web_ffi and "ffi" or out.web_wget and "wget" or out.web_luasec and "luasec" or "none"
   end
   return out
 end
 
 local function get_far_ver(build)
-  return build < 0 and 1 or build <= 1807 and 2 or 3
+  return build < 0 and 1 or build < START_FAR3 and 2 or 3
 end
 
 -- @buildlist : list of builds; must be already sorted by ascending build number
@@ -210,35 +210,32 @@ end
 local function find_next_build (buildlist, build1, build2)
   local lower, upper = min(build1,build2), max(build1,build2)
   if (upper - lower) < 2 then return false end
-  local middle = (lower + upper) / 2
-  local imin,imax
+  local imin, imax
   for i,build in ipairs(buildlist) do
     if build > lower then
-      if build < middle then
-        imin = i
-      elseif build == middle then
-        return i
+      if build < upper then
+        imin = imin or i
+        imax = i
       else
-        if build < upper then imax=i; end
         break
       end
     end
   end
-  if imin and imax then
-    return middle-buildlist[imin] < buildlist[imax]-middle and imin or imax
-  else
-    return imin or imax
-  end
+  return imin and math.floor((imin + imax) / 2)
 end
 
 local function uninstall(dir)
   far.RecursiveSearch(dir, "*",
     function(item,fullpath)
+      if item.FileName == "." or item.FileName == ".." then return end
+      if item.FileAttributes:find("r") then
+        win.SetFileAttr(fullpath, "")
+      end
       if item.FileAttributes:find("d") then
-        if item.FileName ~= ".." then
+        if not item.FileAttributes:find("e") then
           uninstall(fullpath)
-          win.RemoveDir(fullpath)
         end
+        win.RemoveDir(fullpath)
       else
         win.DeleteFile(fullpath)
       end
@@ -340,7 +337,6 @@ local State = {
 local State_mt = {__index=State}
 
 local function CreateState(data)
-  Versions = Versions or dofile(ThisDir.."versions.cfg")
   local self = setmetatable({}, State_mt)
   for name,tp in pairs(API) do -- only names listed in API are accepted
     local value = data[name]
@@ -351,11 +347,18 @@ local function CreateState(data)
       if type(value)=="string" then self[name] = value
       elseif name=="farconfig" then self[name] = ThisDir.."Default.farconfig"
       elseif name=="macros"    then self[name] = ThisDir..Opt.MacroArchive
+      elseif name=="custom"    then self[name] = ThisDir..Opt.CustomArchive
       end
     end
   end
+  self.web = self.web or "none"
 
-  if self.web == "wget" then
+  if self.web == "ffi" then
+    if not pcall(require, "ffi") then
+      self.web = "none"
+      far.Message("FFI not found.\nOnly local archives will be used.", Title, nil, "w")
+    end
+  elseif self.web == "wget" then
     if not win.GetFileAttr(Opt.Wget) then
       self.web = "none"
       far.Message(Opt.Wget.." not found.\nOnly local archives will be used.", Title, nil, "w")
@@ -369,29 +372,42 @@ local function CreateState(data)
   return self
 end
 
+local ffi_urlmon, ffi_wininet
 function State:Download(url, dir)
   local ret = false
+  local d = dir:gsub("[/\\]+$", "")
+  if d ~= "" and not d:find("^%a:$") and not win.GetFileAttr(d) then
+    win.CreateDir(d)
+  end
   if self.web == "ffi" then
     far.Message(url, "Downloading...", "")
     local ffi = require "ffi"
-    ffi.cdef [[ HRESULT URLDownloadToFileW(void* pCaller, const wchar_t* szURL,
-                const wchar_t* szFileName, DWORD dwReserved, void* lpfnCB); ]]
-    local lib = assert( ffi.load("Urlmon.dll") )
+    if not ffi_urlmon then
+      ffi.cdef [[
+        long __stdcall URLDownloadToFileW(void* pCaller, const wchar_t* szURL,
+          const wchar_t* szFileName, unsigned long dwReserved, void* lpfnCB);
+        int __stdcall DeleteUrlCacheEntryW(const wchar_t* lpszUrlName);
+      ]]
+      ffi_urlmon = assert( ffi.load("Urlmon.dll") )
+      ffi_wininet = assert( ffi.load("Wininet.dll") )
+    end
     local file = url:match("[^/]+$")
-    if not dir:find("\\$") then dir = dir.."\\" end
-    url = win.Utf8ToUtf16(url)  .. "\0"
-    file = win.Utf8ToUtf16(dir..file) .. "\0"
-    ret = 0==lib.URLDownloadToFileW(nil, ffi.cast("wchar_t*",url), ffi.cast("wchar_t*",file), 0, nil)
+    if not dir:find("[/\\]$") then dir = dir.."\\" end
+    local wurl = win.Utf8ToUtf16(url) .. "\0\0"
+    local wfile = win.Utf8ToUtf16(dir..file) .. "\0\0"
+    ffi_wininet.DeleteUrlCacheEntryW(ffi.cast("const wchar_t*", wurl))
+    ret = 0==ffi_urlmon.URLDownloadToFileW(nil, ffi.cast("const wchar_t*", wurl), ffi.cast("const wchar_t*", wfile), 0, nil)
   elseif self.web == "wget" then
     far.Message(url, "Downloading...", "")
-    ret = 0==win.system(("%s %s -P %s 2>nul"):format(Opt.Wget, url, dir))
+    local wdir = dir:gsub("(\\+)$", "%1%1")
+    ret = 0==win.system(([[""%s" "%s" -P "%s"" 2>nul]]):format(Opt.Wget, url, wdir))
   elseif self.web == "luasec" then
     far.Message(url, "Downloading...", "")
     local https = require("ssl.https")
     local body, code = https.request(url)
     if body and code==200 then
       local fname = url:match("[^/]+$")
-      if not dir:find("\\$") then dir = dir.."\\" end
+      if not dir:find("[/\\]$") then dir = dir.."\\" end
       local fp = io.open(dir..fname, "wb")
       if fp then
         fp:write(body); fp:close(); ret = true
@@ -421,14 +437,16 @@ function State:Install(build)
 
   -- install Far (always)
   local install_path = self.mInstallSubDir.."\\"..farstr
-  if not self:install_archive(self.mArchiveMap[build], install_path, farstr) then
+  if not (self:install_archive(self.mArchiveMap[build], install_path, farstr)
+          and win.GetFileAttr(install_path.."\\Far.exe"))
+  then
     far.Message("Installation of Far "..farstr.." failed", Title, nil, "w")
     mf.exit()
   end
 
   -- install Far.exe.ini
   if farver == 3 then
-    local fp = io.open(install_path.."\\Far.exe.ini", "w")
+    local fp = assert(io.open(install_path.."\\Far.exe.ini", "w"))
     fp:write("[General]\nUseSystemProfiles=0\n")
     fp:close()
   end
@@ -436,7 +454,7 @@ function State:Install(build)
   -- install Default.farconfig
   if self.farconfig then
     if build >= START_DEFAULT_FARCONFIG then
-      local fname = self.farconfig:find("^%a:") and self.farconfig or ThisDir..self.farconfig
+      local fname = (self.farconfig:find("^%a:") or self.farconfig:find("^\\\\")) and self.farconfig or ThisDir..self.farconfig
       assert(win.GetFileAttr(fname), "farconfig not found")
       win.CopyFile(fname, install_path.."\\Default.farconfig")
     end
@@ -445,7 +463,7 @@ function State:Install(build)
   -- install macros
   if self.macros then
     if build >= START_LUAFARSTABLE then
-      local fname = self.macros:find("^%a:") and self.macros or ThisDir..self.macros
+      local fname = (self.macros:find("^%a:") or self.macros:find("^\\\\")) and self.macros or ThisDir..self.macros
       assert(win.GetFileAttr(fname), "macro-archive not found")
       unpack_archive(fname,  install_path.."\\Profile\\Macros")
     end
@@ -453,43 +471,61 @@ function State:Install(build)
 
   -- install custom archive
   if self.custom then
-    local fname = self.custom:find("^%a:") and self.custom or ThisDir..self.custom
+    local fname = (self.custom:find("^%a:") or self.custom:find("^\\\\")) and self.custom or ThisDir..self.custom
     assert(win.GetFileAttr(fname), "custom archive not found")
     unpack_archive(fname, install_path)
   end
 
   -- install LuaFAR plugins
-  local mbuild = build<0 and build+FAR1_OFFSET or build
-  local paths = Versions.GetPluginsForFarBuild(Opt.PlugArchives, farver, mbuild, self.x64)
-  local lua_binaries = ThisDir.."lua-binaries.7z"
-  local lua_bin_dir = self.x64 and "x64" or "x86"
-  for guid,archive in pairs(paths) do
-    if guid ~= "luafar" then
-      local plugin = Plugins[guid]
-      if plugin and self[plugin.ApiName] then
-        local plug_path = install_path .."\\Plugins\\"..plugin.Dir
+  local need_plugins
+  for _,plugin in pairs(Plugins) do
+    if self[plugin.ApiName] then need_plugins = true; break; end
+  end
+  if need_plugins then
+    Versions = Versions or dofile(ThisDir.."versions.cfg")
+    local mbuild = build<0 and build+FAR1_OFFSET or build
+    local paths = Versions.GetPluginsForFarBuild(Opt.PlugArchives, farver, mbuild, self.x64)
+    local lua_binaries = ThisDir.."lua-binaries.7z"
+    local lua_bin_dir = self.x64 and "x64" or "x86"
+    for guid,archive in pairs(paths) do
+      if guid ~= "luafar" then
+        local plugin = Plugins[guid]
+        if plugin and self[plugin.ApiName] then
+          local plug_path = install_path .."\\Plugins\\"..plugin.Dir
 
-        -- Install the plugin (this action comes first as it creates the plug_path directory)
-        unpack_archive(archive, plug_path)
+          -- Install the plugin (this action comes first as it creates the plug_path directory)
+          unpack_archive(archive, plug_path)
 
-        -- Install Lua
-        if build < START_LUAMACRO then
-          unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\lua5*1.dll")
-        end
+          -- Install Lua
+          if build < START_LUAMACRO then
+            unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\lua5*1.dll")
+          end
 
-        -- Install LuaFAR
-        if farver == 1 then
-          unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\luafar.dll")
-        elseif farver == 2 then
-          unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\luafarw.dll")
-        elseif build < START_LUAMACRO and paths.luafar then
-          local item = "win"..(self.x64 and "64" or "32").."_bin\\luafar3.dll"
-          unpack_item(paths.luafar, plug_path, item)
+          -- Install LuaFAR
+          if farver == 1 then
+            unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\luafar.dll")
+          elseif farver == 2 then
+            unpack_item(lua_binaries, plug_path, lua_bin_dir.."\\luafarw.dll")
+          elseif build < START_LUAMACRO and paths.luafar then
+            local item = "win"..(self.x64 and "64" or "32").."_bin\\luafar3.dll"
+            unpack_item(paths.luafar, plug_path, item)
+          end
         end
       end
     end
   end
   return install_path
+end
+
+local function quote_for_cmd(arg)
+  arg = arg:gsub('(\\*)"', '%1%1\\"'):gsub('(\\*)$', '%1%1')
+  local quoted = true
+  arg = arg:gsub('[^"]+', function(s)
+    local res = quoted and s or s:gsub('[&|<>^]', '^%0')
+    quoted = not quoted
+    return res
+  end)
+  return '"' .. arg .. '"'
 end
 
 function State:Test_build(build)
@@ -500,11 +536,11 @@ function State:Test_build(build)
   if self.macrocode and self.macrocode:find("%S") then
     if build >= 1515 then -- Mantis#0001338: Префикс в параметрах ком.строки
       local macrocode = (build < START_LUAPREFIX and "macro:post " or "lua:")..self.macrocode
-      cmdline = ('%s "%s"'):format(cmdline, macrocode)
+      cmdline = ("%s %s"):format(cmdline, quote_for_cmd(macrocode))
     end
   end
   if cmdline:find("^%S") then cmdline = " "..cmdline; end
-  cmdline = ("cd %s && Far.exe%s"):format(install_path, cmdline)
+  cmdline = ([[cd /d "%s" && Far.exe%s]]):format(install_path, cmdline)
   -- /compose command line for Far.exe
   while true do
     panel.GetUserScreen()
@@ -536,17 +572,14 @@ function State:Make_Local_Build_List(arch)
     far.RecursiveSearch(path, "*",
       function(item, fullpath)
         local build = get_far_build_num(item.FileName, arch)
-        if build and (not self.minbuild or build >= self.minbuild)
+        if build and not self.mArchiveMap[build]
+                 and (not self.minbuild or build >= self.minbuild)
                  and (not self.maxbuild or build <= self.maxbuild)
         then
           table.insert(buildlist, build)
           self.mArchiveMap[build] = fullpath
         end
       end)
-  end
-  if buildlist[1] == nil then
-    far.Message("No Far builds are found.", Title, nil, "w")
-    mf.exit()
   end
   return buildlist
 end
@@ -581,11 +614,18 @@ function State:MakeBuildList(arch)
   if self.web ~= "none" then
     local map = self:Make_Web_Build_List(arch) or {}
     for build,name in pairs(map) do
-      if not self.mArchiveMap[build] then
+      if not self.mArchiveMap[build]
+         and (not self.minbuild or build >= self.minbuild)
+         and (not self.maxbuild or build <= self.maxbuild)
+      then
         self.mArchiveMap[build] = Opt.FarNightlyDir .. name
         table.insert(buildlist, build)
       end
     end
+  end
+  if buildlist[1] == nil then
+    far.Message("No Far builds are found.", Title, nil, "w")
+    mf.exit()
   end
   table.sort(buildlist)
   return buildlist
@@ -627,6 +667,9 @@ function State:Main()
   if not b2.build then
     while true do
       local lowbuild, highbuild = buildlist[1], buildlist[#buildlist]
+      if not lowbuild or (lowbuild == highbuild and lowbuild == b1.build) then
+        error("Cannot find a build with opposite state")
+      end
       local index = (b1.build <= lowbuild) and #buildlist or (b1.build >= highbuild) and 1
       if index then
         -- b2 is on a border opposite from b1: one test is enough
@@ -638,10 +681,22 @@ function State:Main()
         b2.build = buildlist[index]
         b2.state = self:Test_build(b2.build)
         if b2.state == b1.state then
-          -- the first test was unsuccessful
-          index = index==1 and #buildlist or 1
-          b2.build = buildlist[index]
-          b2.state = self:Test_build(b2.build)
+          -- the first test was unsuccessful; test the opposite side only
+          local other_is_low = (index ~= 1)
+          while true do
+            index = other_is_low and 1 or #buildlist
+            local cand = buildlist[index]
+            if not cand or (other_is_low and cand >= b1.build) or (not other_is_low and cand <= b1.build) then
+              error(("The edge builds have the same state ('%s')"):format(b1.state))
+            end
+            b2.build = cand
+            b2.state = self:Test_build(b2.build)
+            if b2.state == "unknown" then
+              table.remove(buildlist, index)
+            else
+              break
+            end
+          end
         end
       end
       if b2.state == "unknown" then table.remove(buildlist, index)
